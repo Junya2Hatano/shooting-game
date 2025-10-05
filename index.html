@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Snake Game</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: #0d0d0d;
+            color: #f1f1f1;
+            font-family: "Segoe UI", sans-serif;
+        }
+        h1 {
+            font-size: 1.6rem;
+            margin-bottom: 14px;
+            letter-spacing: 0.05em;
+        }
+        canvas {
+            background: #111;
+            border: 2px solid #2c2c2c;
+            box-shadow: 0 14px 28px rgba(0, 0, 0, 0.6);
+        }
+        .hint {
+            margin-top: 10px;
+            font-size: 0.85rem;
+            color: #bdbdbd;
+            text-align: center;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+    <h1>Snake</h1>
+    <canvas id="game" width="800" height="600"></canvas>
+    <div class="hint">Use arrow keys to steer. Space/Enter restarts after game over. Score is drawn at the top.</div>
+    <script>
+        (function () {
+            const canvas = document.getElementById('game');
+            const ctx = canvas.getContext('2d');
+            const grid = 20;
+            const cellsX = canvas.width / grid;
+            const cellsY = canvas.height / grid;
+            const initialSpeed = 140;
+            const cameoDuration = 4800;
+            const cameoCooldown = { min: 6000, max: 12000 };
+            const cameoScore = 30;
+            const assets = {
+                snake: 'enemy.png',
+                food: 'girl.png',
+                cameo: 'girl.png'
+            };
+
+            let snake = [];
+            let direction = { x: 1, y: 0 };
+            let pendingDirection = { x: 1, y: 0 };
+            let food = { x: 0, y: 0 };
+            let score = 0;
+            let bestScore = 0;
+            let speed = initialSpeed;
+            let loopHandle = null;
+            let gameOver = false;
+            let assetsReady = false;
+
+            let snakeSprite = null;
+            let foodSprite = null;
+            let cameoSprite = null;
+            let snakeCrop = null;
+            let foodCrop = null;
+            let cameoCrop = null;
+            let snakeTile = null;
+            let foodTile = null;
+
+            const cameo = {
+                position: null,
+                expiresAt: 0,
+                nextAt: Date.now() + 2500,
+                size: 3
+            };
+
+            function loadImage(path) {
+                return new Promise((resolve, reject) => {
+                    const img = new Image();
+                    img.onload = () => resolve(img);
+                    img.onerror = () => reject(new Error('Failed to load ' + path));
+                    img.src = path;
+                });
+            }
+
+            function centerCrop(image) {
+                const size = Math.min(image.width, image.height);
+                const sx = (image.width - size) / 2;
+                const sy = Math.max(0, (image.height - size) / 4);
+                return { sx, sy, size };
+            }
+
+            function createTile(image, crop, inset = 0) {
+                const padding = inset;
+                const tile = document.createElement('canvas');
+                tile.width = grid;
+                tile.height = grid;
+                const tctx = tile.getContext('2d');
+                const destSize = grid - padding * 2;
+                tctx.drawImage(
+                    image,
+                    crop.sx,
+                    crop.sy,
+                    crop.size,
+                    crop.size,
+                    padding,
+                    padding,
+                    destSize,
+                    destSize
+                );
+                return tile;
+            }
+
+            function randomInt(min, max) {
+                return Math.floor(Math.random() * (max - min + 1)) + min;
+            }
+
+            function startLoop() {
+                if (loopHandle) {
+                    clearInterval(loopHandle);
+                }
+                loopHandle = setInterval(tick, speed);
+            }
+
+            function endGame() {
+                if (loopHandle) {
+                    clearInterval(loopHandle);
+                    loopHandle = null;
+                }
+                gameOver = true;
+                draw();
+            }
+
+            function resetCameoSchedule() {
+                cameo.position = null;
+                cameo.expiresAt = 0;
+                cameo.nextAt = Date.now() + randomInt(cameoCooldown.min, cameoCooldown.max);
+            }
+
+            function initGame() {
+                if (!assetsReady) {
+                    return;
+                }
+                snake = [
+                    { x: Math.floor(cellsX / 2), y: Math.floor(cellsY / 2) },
+                    { x: Math.floor(cellsX / 2) - 1, y: Math.floor(cellsY / 2) },
+                    { x: Math.floor(cellsX / 2) - 2, y: Math.floor(cellsY / 2) }
+                ];
+                direction = { x: 1, y: 0 };
+                pendingDirection = { x: 1, y: 0 };
+                gameOver = false;
+                food = randomFood();
+                score = 0;
+                speed = initialSpeed;
+                resetCameoSchedule();
+                draw();
+                startLoop();
+            }
+
+            function randomFood() {
+                let candidate;
+                let tries = 0;
+                do {
+                    candidate = {
+                        x: Math.floor(Math.random() * cellsX),
+                        y: Math.floor(Math.random() * cellsY)
+                    };
+                    tries += 1;
+                    if (tries > 200) {
+                        break;
+                    }
+                } while (
+                    snake.some(segment => segment.x === candidate.x && segment.y === candidate.y) ||
+                    isInsideCameo(candidate.x, candidate.y)
+                );
+                return candidate;
+            }
+
+            function updateHud() {
+                // HUD is drawn directly on canvas in drawScoreboard
+            }
+
+            function persistBest(newScore) {
+                if (newScore > bestScore) {
+                    bestScore = newScore;
+                    try {
+                        localStorage.setItem('snake-best-score', String(bestScore));
+                    } catch (error) {
+                        // ignore storage issues
+                    }
+                }
+            }
+
+            function tick() {
+                direction = pendingDirection;
+                const head = {
+                    x: snake[0].x + direction.x,
+                    y: snake[0].y + direction.y
+                };
+
+                if (isOutOfBounds(head) || hitsSelf(head)) {
+                    persistBest(score);
+                    endGame();
+                    return;
+                }
+
+                snake.unshift(head);
+                let grew = false;
+
+                if (head.x === food.x && head.y === food.y) {
+                    score += 10;
+                    persistBest(score);
+                    if (speed > 70 && score % 30 === 0) {
+                        speed -= 10;
+                        startLoop();
+                    }
+                    food = randomFood();
+                    grew = true;
+                } else if (isInsideCameo(head.x, head.y)) {
+                    score += cameoScore;
+                    persistBest(score);
+                    resetCameoSchedule();
+                    grew = true;
+                }
+
+                if (!grew) {
+                    snake.pop();
+                }
+
+                updateCameo();
+                draw();
+            }
+
+            function isOutOfBounds(position) {
+                return position.x < 0 || position.x >= cellsX || position.y < 0 || position.y >= cellsY;
+            }
+
+            function hitsSelf(position) {
+                return snake.some((segment, index) => index !== 0 && segment.x === position.x && segment.y === position.y);
+            }
+
+            function isInsideCameo(x, y) {
+                if (!cameo.position) {
+                    return false;
+                }
+                const { x: cx, y: cy, size } = cameo.position;
+                return x >= cx && x < cx + size && y >= cy && y < cy + size;
+            }
+
+            function updateCameo() {
+                const now = Date.now();
+                if (cameo.position && now >= cameo.expiresAt) {
+                    resetCameoSchedule();
+                    return;
+                }
+                if (!cameo.position && now >= cameo.nextAt) {
+                    spawnCameo();
+                }
+            }
+
+            function spawnCameo() {
+                if (!cameoSprite) {
+                    return;
+                }
+                const footprint = cameo.size;
+                const maxX = cellsX - footprint;
+                const maxY = cellsY - footprint;
+                let attempts = 0;
+                while (attempts < 120) {
+                    const x = Math.floor(Math.random() * (maxX + 1));
+                    const y = Math.floor(Math.random() * (maxY + 1));
+                    const overlapsSnake = snake.some(segment => segment.x >= x && segment.x < x + footprint && segment.y >= y && segment.y < y + footprint);
+                    const overlapsFood = food.x >= x && food.x < x + footprint && food.y >= y && food.y < y + footprint;
+                    if (!overlapsSnake && !overlapsFood) {
+                        cameo.position = { x, y, size: footprint };
+                        cameo.expiresAt = Date.now() + cameoDuration;
+                        return;
+                    }
+                    attempts += 1;
+                }
+                resetCameoSchedule();
+            }
+
+            function drawScoreboard() {
+                ctx.save();
+                ctx.font = 'bold 18px "Segoe UI", sans-serif';
+                ctx.fillStyle = '#fafafa';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'top';
+                ctx.fillText('Score: ' + score, 12, 8);
+                ctx.textAlign = 'right';
+                ctx.fillText('Best: ' + bestScore, canvas.width - 12, 8);
+                ctx.restore();
+            }
+
+            function draw() {
+                ctx.fillStyle = '#0b0b0b';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                drawCameo();
+                drawFood();
+
+                snake.forEach((segment, index) => {
+                    drawSnakeSegment(segment, index === 0);
+                });
+
+                if (gameOver) {
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.font = 'bold 36px "Segoe UI", sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 24);
+                    ctx.font = '18px "Segoe UI", sans-serif';
+                    ctx.fillText('Press SPACE or ENTER to restart', canvas.width / 2, canvas.height / 2 + 12);
+                    ctx.restore();
+                }
+
+                drawScoreboard();
+            }
+
+            function drawSnakeSegment(segment, isHead) {
+                if (!snakeTile && snakeSprite && snakeCrop) {
+                    snakeTile = createTile(snakeSprite, snakeCrop, 1);
+                }
+                if (snakeTile) {
+                    ctx.save();
+                    if (isHead) {
+                        ctx.shadowColor = '#48befe';
+                        ctx.shadowBlur = 14;
+                    }
+                    ctx.drawImage(snakeTile, segment.x * grid, segment.y * grid);
+                    ctx.restore();
+                    return;
+                }
+                ctx.fillStyle = isHead ? '#4895ef' : '#4cc9f0';
+                ctx.fillRect(segment.x * grid + 1, segment.y * grid + 1, grid - 2, grid - 2);
+            }
+
+            function drawFood() {
+                if (!foodTile && foodSprite && foodCrop) {
+                    foodTile = createTile(foodSprite, foodCrop, 2);
+                }
+                if (foodTile) {
+                    ctx.drawImage(foodTile, food.x * grid, food.y * grid);
+                    return;
+                }
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(food.x * grid, food.y * grid, grid, grid);
+            }
+
+            function drawCameo() {
+                if (!cameo.position || !cameoSprite || !cameoCrop) {
+                    return;
+                }
+                const sizePx = cameo.position.size * grid;
+                ctx.save();
+                ctx.globalAlpha = 0.95;
+                ctx.drawImage(
+                    cameoSprite,
+                    cameoCrop.sx,
+                    cameoCrop.sy,
+                    cameoCrop.size,
+                    cameoCrop.size,
+                    cameo.position.x * grid,
+                    cameo.position.y * grid,
+                    sizePx,
+                    sizePx
+                );
+                ctx.restore();
+            }
+
+            document.addEventListener('keydown', (event) => {
+                if (gameOver) {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                        initGame();
+                    }
+                    return;
+                }
+
+                switch (event.key) {
+                    case 'ArrowUp':
+                        if (direction.y !== 1) pendingDirection = { x: 0, y: -1 };
+                        break;
+                    case 'ArrowDown':
+                        if (direction.y !== -1) pendingDirection = { x: 0, y: 1 };
+                        break;
+                    case 'ArrowLeft':
+                        if (direction.x !== 1) pendingDirection = { x: -1, y: 0 };
+                        break;
+                    case 'ArrowRight':
+                        if (direction.x !== -1) pendingDirection = { x: 1, y: 0 };
+                        break;
+                    default:
+                        break;
+                }
+            });
+
+            try {
+                bestScore = Number(localStorage.getItem('snake-best-score') || 0);
+            } catch (error) {
+                bestScore = 0;
+            }
+
+            Promise.all([
+                loadImage(assets.snake),
+                loadImage(assets.food),
+                loadImage(assets.cameo)
+            ]).then(([snakeImg, foodImg, cameoImg]) => {
+                snakeSprite = snakeImg;
+                foodSprite = foodImg;
+                cameoSprite = cameoImg;
+                snakeCrop = centerCrop(snakeSprite);
+                foodCrop = centerCrop(foodSprite);
+                cameoCrop = centerCrop(cameoSprite);
+                snakeTile = createTile(snakeSprite, snakeCrop, 1);
+                foodTile = createTile(foodSprite, foodCrop, 2);
+                assetsReady = true;
+                initGame();
+            }).catch((error) => {
+                console.error(error);
+                assetsReady = true;
+                initGame();
+            });
+        })();
+    </script>
+</body>
+</html>
